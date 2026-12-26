@@ -11,30 +11,26 @@ import { createMockRequest, getResponseJson, createMockParams } from '../utils/r
 // MOCKS
 // ============================================================
 
-// Mock crypto module with both named and default exports
-vi.mock('crypto', async (importOriginal) => {
-  const actual = await importOriginal() as typeof import('crypto')
-  
-  const mockRandomBytes = (_size: number) => ({
-    toString: (_encoding: string) => 'abcdef123456'
-  })
-  
-  const mockCreateHash = (_algorithm: string) => ({
-    update: function(_data: string) { return this },
-    digest: (_encoding: string) => 'mocked-hash'
-  })
-  
+// Mock crypto module with both named and default exports.
+// Static mock only: importOriginal() cannot resolve the real `crypto` module
+// under the jsdom environment.
+function mockRandomBytes(_size: number) {
+  return { toString: () => 'abcdef123456' }
+}
+
+function mockCreateHash(_algorithm: string) {
   return {
-    ...actual,
-    default: {
-      ...actual,
-      randomBytes: mockRandomBytes,
-      createHash: mockCreateHash,
-    },
-    randomBytes: mockRandomBytes,
-    createHash: mockCreateHash,
+    update: function (_data: string) { return this },
+    digest: (_encoding: string) => 'mocked-hash',
   }
-})
+}
+
+vi.mock('crypto', () => ({
+  __esModule: true,
+  default: { randomBytes: mockRandomBytes, createHash: mockCreateHash },
+  randomBytes: mockRandomBytes,
+  createHash: mockCreateHash,
+}))
 
 // Mock Web Crypto API's subtle.digest (used in [slug]/route.ts for hashing API keys)
 // The result converts to '6d6f636b65642d68617368' as hex

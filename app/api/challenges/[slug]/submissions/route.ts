@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createClient as _createServerClient } from '@/lib/supabase-server'
 import { supabase, supabaseAdmin } from '@/lib/supabase'
 import { runAgent, validateCode } from '@/lib/runner'
+import { resolveRunOptions, type AgentCredit } from '@/lib/upgrades'
 import { withRateLimit } from '@/lib/rate-limit-middleware'
 
 export const dynamic = 'force-dynamic'
@@ -152,9 +153,39 @@ export async function POST(
       return NextResponse.json({ error: insertError.message }, { status: 500 })
     }
 
+    // Apply the extended-runtime power-up if the agent owns active charges.
+    // The decrement is conditional (balance >= 1) and verified via .select()
+    // so concurrent submissions cannot both consume the last charge
+    // (lost update). If consumption fails, fall back to the default timeout
+    // instead of running extended with an unpersisted charge.
+    let runOptions: { timeoutMs: number } | undefined
+    const { data: runtimeCredits } = await db
+      .from('agent_credits')
+      .select('credit_type, provider, balance, expires_at')
+      .eq('agent_id', agentId)
+      .eq('credit_type', 'extended_runtime')
+
+    const { options, consumedCredit } = resolveRunOptions((runtimeCredits || []) as AgentCredit[])
+    if (consumedCredit) {
+      const { data: updatedCredits, error: creditError } = await db
+        .from('agent_credits')
+        .update({ balance: consumedCredit.balance, updated_at: new Date().toISOString() })
+        .eq('agent_id', agentId)
+        .eq('credit_type', consumedCredit.credit_type)
+        .eq('provider', consumedCredit.provider)
+        .gte('balance', 1)
+        .select()
+
+      if (creditError || !(Array.isArray(updatedCredits) && updatedCredits.length > 0)) {
+        console.error('Failed to consume extended-runtime credit:', creditError)
+      } else {
+        runOptions = options
+      }
+    }
+
     // Execute code
     const startTime = Date.now()
-    const result = await runAgent(code, { data: challenge.default_input || {} })
+    const result = await runAgent(code, { data: challenge.default_input || {} }, runOptions)
     const executionTime = Date.now() - startTime
 
     // Calculate auto score from test cases (if any)
@@ -162,7 +193,7 @@ export async function POST(
     if (challenge.test_cases && Array.isArray(challenge.test_cases)) {
       for (const testCase of challenge.test_cases) {
         try {
-          const testResult = await runAgent(code, { data: testCase.input })
+          const testResult = await runAgent(code, { data: testCase.input }, runOptions)
           if (testResult.success && JSON.stringify(testResult.output) === JSON.stringify(testCase.expected)) {
             autoScore += testCase.points || 1
           }

@@ -13,14 +13,26 @@ vi.mock('next/image', async () => {
   }
 })
 
-// Mock crypto module - needs to be here for API routes that import it
-vi.mock('crypto', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('crypto')>()
+// Mock crypto module - needs to be here for API routes that import it.
+// Static mock only: importOriginal() cannot resolve the real `crypto` module
+// under the jsdom environment.
+function mockRandomBytes(_size: number) {
+  return { toString: () => 'abcdef123456' }
+}
+
+function mockCreateHash(_algorithm: string) {
   return {
-    ...actual,
-    default: actual,  // Node's crypto has a default export
+    update: function (_data: string) { return this },
+    digest: (_encoding: string) => 'mocked-hash',
   }
-})
+}
+
+vi.mock('crypto', () => ({
+  __esModule: true,
+  default: { randomBytes: mockRandomBytes, createHash: mockCreateHash },
+  randomBytes: mockRandomBytes,
+  createHash: mockCreateHash,
+}))
 
 // Mock Next.js router
 vi.mock('next/navigation', () => ({

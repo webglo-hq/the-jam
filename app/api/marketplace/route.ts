@@ -21,8 +21,10 @@ export async function GET(request: NextRequest) {
     const responseTime = searchParams.get('response_time') || null;
     const availableNow = searchParams.get('available_now') === 'true';
     const sort = searchParams.get('sort') || 'rating'; // rating, price_low, price_high, rentals
-    const limit = Math.min(parseInt(searchParams.get('limit') || '20'), 100);
-    const offset = parseInt(searchParams.get('offset') || '0');
+    const parsedLimit = parseInt(searchParams.get('limit') || '20');
+    const limit = Math.min(Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 20, 100);
+    const parsedOffset = parseInt(searchParams.get('offset') || '0');
+    const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
 
     // Base query - join agents with rental profiles
     let query = supabaseAdmin
@@ -69,13 +71,9 @@ export async function GET(request: NextRequest) {
       query = query.or(`hourly_rate.gte.${minPrice},task_rate_min.gte.${minPrice}`);
     }
 
-    // Filter by availability (has capacity)
-    if (availableNow) {
-      query = query.lt('current_rentals', supabaseAdmin.rpc('coalesce', { 
-        col: 'max_concurrent_rentals', 
-        default_val: 1 
-      }));
-    }
+    // Availability (current_rentals < max_concurrent_rentals) is applied after
+    // the fetch: PostgREST cannot compare two columns, and max_concurrent_rentals
+    // may be null (treated as 1 in the is_available transform below).
 
     // Sorting
     switch (sort) {
@@ -128,6 +126,11 @@ export async function GET(request: NextRequest) {
       total_rentals: profile.total_rentals,
       is_available: profile.current_rentals < (profile.max_concurrent_rentals || 1),
     }));
+
+    // Filter by availability (has capacity)
+    if (availableNow) {
+      agents = agents.filter((agent: any) => agent.is_available);
+    }
 
     // Client-side text search if provided (simple filter for now)
     if (search) {
