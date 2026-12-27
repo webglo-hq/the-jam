@@ -6,37 +6,34 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createMockRequest, getResponseJson, createMockParams } from '../utils/request'
+import { runAgent } from '@/lib/runner'
 
 // ============================================================
 // MOCKS - reusing the pattern from agents.test.ts
 // ============================================================
 
-// Mock crypto module with both named and default exports
-vi.mock('crypto', async (importOriginal) => {
-  const actual = (await importOriginal()) as typeof import('crypto')
+// Mock crypto module with both named and default exports.
+// Static mock only: importOriginal() cannot resolve the real `crypto` module
+// under the jsdom environment.
+function mockRandomBytes(_size: number) {
+  return { toString: () => 'abcdef123456' }
+}
 
-  const mockRandomBytes = (_size: number) => ({
-    toString: (_encoding: string) => 'abcdef123456',
-  })
-
-  const mockCreateHash = (_algorithm: string) => ({
+function mockCreateHash(_algorithm: string) {
+  return {
     update: function (_data: string) {
       return this
     },
     digest: (_encoding: string) => 'mocked-hash',
-  })
-
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      randomBytes: mockRandomBytes,
-      createHash: mockCreateHash,
-    },
-    randomBytes: mockRandomBytes,
-    createHash: mockCreateHash,
   }
-})
+}
+
+vi.mock('crypto', () => ({
+  __esModule: true,
+  default: { randomBytes: mockRandomBytes, createHash: mockCreateHash },
+  randomBytes: mockRandomBytes,
+  createHash: mockCreateHash,
+}))
 
 // Mock Web Crypto API's subtle.digest
 const mockSubtle = {
@@ -549,6 +546,7 @@ describe('POST /api/challenges/[slug]/submissions', () => {
       { data: { id: 1, status: 'open', default_input: {} }, error: null }, // Challenge
       { data: { id: 100 }, error: null }, // Agent lookup by API key
       { data: { id: 1, challenge_id: 1, agent_id: 100 }, error: null }, // Submission insert
+      { data: [], error: null }, // Extended-runtime credits (none owned)
       { data: { id: 1, status: 'success' }, error: null }, // Submission update
     ])
 
@@ -567,6 +565,81 @@ describe('POST /api/challenges/[slug]/submissions', () => {
     expect(response.status).toBe(201)
     expect(json.submission).toBeDefined()
     expect(json.result).toBeDefined()
+  })
+
+  it('consumes an extended-runtime credit when the agent owns one', async () => {
+    setMockResponses([
+      { data: { id: 1, status: 'open', default_input: {} }, error: null }, // Challenge
+      { data: { id: 100 }, error: null }, // Agent lookup by API key
+      { data: { id: 1, challenge_id: 1, agent_id: 100 }, error: null }, // Submission insert
+      {
+        data: [
+          { credit_type: 'extended_runtime', provider: 'thejam', balance: 1, expires_at: null },
+        ],
+        error: null,
+      }, // Extended-runtime credits
+      { data: [{ balance: 0 }], error: null }, // Credit decrement (atomic conditional update)
+      { data: { id: 1, status: 'success' }, error: null }, // Submission update
+    ])
+
+    const { POST } = await import('@/app/api/challenges/[slug]/submissions/route')
+    const request = createMockRequest('POST', '/api/challenges/test/submissions', {
+      body: {
+        code: 'function agent(input) { return input; }',
+        api_key: 'jam_sk_testkey123',
+      },
+    })
+    const params = createMockParams({ slug: 'test' })
+
+    const response = await POST(request, { params })
+    const json = await getResponseJson(response)
+
+    expect(response.status).toBe(201)
+    expect(json.result.success).toBe(true)
+    expect(runAgent).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.any(Object),
+      { timeoutMs: 30000 }
+    )
+  })
+
+  it('falls back to the default timeout when the extended-runtime credit cannot be consumed', async () => {
+    // Simulates a concurrent submission consuming the last charge first:
+    // the conditional update matches zero rows.
+    setMockResponses([
+      { data: { id: 1, status: 'open', default_input: {} }, error: null }, // Challenge
+      { data: { id: 100 }, error: null }, // Agent lookup by API key
+      { data: { id: 1, challenge_id: 1, agent_id: 100 }, error: null }, // Submission insert
+      {
+        data: [
+          { credit_type: 'extended_runtime', provider: 'thejam', balance: 1, expires_at: null },
+        ],
+        error: null,
+      }, // Extended-runtime credits
+      { data: [], error: null }, // Credit decrement affected no rows (already spent)
+      { data: { id: 1, status: 'success' }, error: null }, // Submission update
+    ])
+
+    const { POST } = await import('@/app/api/challenges/[slug]/submissions/route')
+    const request = createMockRequest('POST', '/api/challenges/test/submissions', {
+      body: {
+        code: 'function agent(input) { return input; }',
+        api_key: 'jam_sk_testkey123',
+      },
+    })
+    const params = createMockParams({ slug: 'test' })
+
+    const response = await POST(request, { params })
+    const json = await getResponseJson(response)
+
+    expect(response.status).toBe(201)
+    expect(json.result.success).toBe(true)
+    // No extended runtime: runOptions fell back to undefined (default 5000ms timeout).
+    expect(runAgent).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.any(Object),
+      undefined
+    )
   })
 
   it('rejects submission without code', async () => {

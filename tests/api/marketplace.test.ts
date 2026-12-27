@@ -243,6 +243,87 @@ describe('GET /api/marketplace', () => {
     expect(response.status).toBe(500)
     expect(json.error).toBe('Failed to fetch marketplace')
   })
+
+  // Regression: available_now used to pass a supabase.rpc() Promise into .lt(),
+  // which PostgREST cannot evaluate — the filter silently did nothing.
+  it('available_now excludes agents at capacity without calling rpc', async () => {
+    const mockProfiles = [
+      {
+        agents: { id: 1, slug: 'free-agent', name: 'Free Agent' },
+        skills: [],
+        current_rentals: 0,
+        max_concurrent_rentals: 2,
+      },
+      {
+        agents: { id: 2, slug: 'busy-agent', name: 'Busy Agent' },
+        skills: [],
+        current_rentals: 2,
+        max_concurrent_rentals: 2,
+      },
+    ]
+
+    setMockResponses([
+      { data: mockProfiles, error: null },
+      { data: null, error: null, count: 2 },
+    ])
+
+    const { GET } = await import('@/app/api/marketplace/route')
+    const request = createMockRequest('GET', '/api/marketplace', {
+      searchParams: { available_now: 'true' },
+    })
+    const response = await GET(request)
+    const json = await getResponseJson(response)
+
+    expect(response.status).toBe(200)
+    expect(json.agents).toHaveLength(1)
+    expect(json.agents[0].name).toBe('Free Agent')
+    expect(mockSupabaseClient.rpc).not.toHaveBeenCalled()
+  })
+
+  it('available_now treats null max_concurrent_rentals as 1', async () => {
+    const mockProfiles = [
+      {
+        agents: { id: 1, slug: 'null-max', name: 'Null Max' },
+        skills: [],
+        current_rentals: 1,
+        max_concurrent_rentals: null,
+      },
+    ]
+
+    setMockResponses([
+      { data: mockProfiles, error: null },
+      { data: null, error: null, count: 1 },
+    ])
+
+    const { GET } = await import('@/app/api/marketplace/route')
+    const request = createMockRequest('GET', '/api/marketplace', {
+      searchParams: { available_now: 'true' },
+    })
+    const response = await GET(request)
+    const json = await getResponseJson(response)
+
+    expect(response.status).toBe(200)
+    expect(json.agents).toHaveLength(0)
+  })
+
+  // Regression: NaN limit/offset produced an invalid PostgREST range.
+  it('falls back to default pagination for invalid limit and offset', async () => {
+    setMockResponses([
+      { data: [], error: null },
+      { data: null, error: null, count: 0 },
+    ])
+
+    const { GET } = await import('@/app/api/marketplace/route')
+    const request = createMockRequest('GET', '/api/marketplace', {
+      searchParams: { limit: 'abc', offset: '-5' },
+    })
+    const response = await GET(request)
+    const json = await getResponseJson(response)
+
+    expect(response.status).toBe(200)
+    expect(json.limit).toBe(20)
+    expect(json.offset).toBe(0)
+  })
 })
 
 describe('GET /api/marketplace/[slug]', () => {

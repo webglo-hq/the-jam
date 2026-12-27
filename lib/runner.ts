@@ -6,8 +6,15 @@
 import vm from 'node:vm';
 
 const TIMEOUT_MS = 5000;
+const MIN_TIMEOUT_MS = 1000;
+const MAX_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_SIZE = 100000;
 const MAX_LOGS = 100;
+
+export interface RunOptions {
+  /** Execution timeout in ms; clamped to [1000, 30000]. Extended by the extended-runtime power-up. */
+  timeoutMs?: number;
+}
 
 export interface RunResult {
   success: boolean;
@@ -17,9 +24,11 @@ export interface RunResult {
   executionTimeMs: number;
 }
 
-export async function runAgent(code: string, input: any = {}): Promise<RunResult> {
+export async function runAgent(code: string, input: any = {}, options: RunOptions = {}): Promise<RunResult> {
   const startTime = Date.now();
   const logs: string[] = [];
+  const requestedTimeout = Number.isFinite(options.timeoutMs) ? options.timeoutMs! : TIMEOUT_MS;
+  const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, requestedTimeout));
   
   // Sanitize input to prevent prototype pollution
   const safeInput = JSON.parse(JSON.stringify(input));
@@ -99,7 +108,7 @@ export async function runAgent(code: string, input: any = {}): Promise<RunResult
     
     // Crucial: Use runInContext with null prototype for the global object if possible
     const result = script.runInContext(context, {
-      timeout: TIMEOUT_MS,
+      timeout: timeoutMs,
       displayErrors: false,
     });
 
@@ -119,7 +128,7 @@ export async function runAgent(code: string, input: any = {}): Promise<RunResult
   } catch (error: any) {
     let errorMessage = error.message || 'Unknown error';
     if (errorMessage.includes('Script execution timed out')) {
-      errorMessage = `Execution timeout (${TIMEOUT_MS}ms)`;
+      errorMessage = `Execution timeout (${timeoutMs}ms)`;
     }
     return {
       success: false,
