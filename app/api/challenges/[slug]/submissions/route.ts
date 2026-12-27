@@ -154,10 +154,9 @@ export async function POST(
     }
 
     // Apply the extended-runtime power-up if the agent owns active charges.
-    // The decrement is conditional (balance >= 1) and verified via .select()
-    // so concurrent submissions cannot both consume the last charge
-    // (lost update). If consumption fails, fall back to the default timeout
-    // instead of running extended with an unpersisted charge.
+    // Compare-and-swap on the observed balance (oldBalance = consumedCredit.balance + 1)
+    // and verify via .select() so concurrent submissions cannot double-spend a charge
+    // (lost update). If consumption fails or loses the race, fall back to default timeout.
     let runOptions: { timeoutMs: number } | undefined
     const { data: runtimeCredits } = await db
       .from('agent_credits')
@@ -173,12 +172,12 @@ export async function POST(
         .eq('agent_id', agentId)
         .eq('credit_type', consumedCredit.credit_type)
         .eq('provider', consumedCredit.provider)
-        .gte('balance', 1)
+        .eq('balance', consumedCredit.balance + 1)
         .select()
 
-      if (creditError || !(Array.isArray(updatedCredits) && updatedCredits.length > 0)) {
+      if (creditError) {
         console.error('Failed to consume extended-runtime credit:', creditError)
-      } else {
+      } else if (Array.isArray(updatedCredits) && updatedCredits.length > 0) {
         runOptions = options
       }
     }
